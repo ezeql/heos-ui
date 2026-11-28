@@ -14,6 +14,7 @@ import (
 
 	"github.com/ezeql/goheos"
 
+	"github.com/ezeql/heos-ui/internal/config"
 	"github.com/ezeql/heos-ui/position"
 )
 
@@ -28,9 +29,10 @@ var cliSearchable = map[int]bool{
 
 // Server holds the long-lived HEOS session behind the HTTP API.
 type Server struct {
-	heos    *goheos.Client
-	library *Library
-	logger  *slog.Logger
+	heos     *goheos.Client
+	library  *Library
+	searches *searchCache
+	logger   *slog.Logger
 
 	mu sync.Mutex
 	// Times whatever we started, for streams the speaker cannot time.
@@ -60,7 +62,8 @@ func New(heos *goheos.Client, library *Library, logger *slog.Logger) *Server {
 	if library == nil {
 		library = NewLibrary("")
 	}
-	return &Server{heos: heos, library: library, logger: logger}
+	searches := &searchCache{path: config.Path("searches.json")}
+	return &Server{heos: heos, library: library, searches: searches, logger: logger}
 }
 
 // Handler returns the routes: the page and the JSON API it polls.
@@ -69,6 +72,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /{$}", s.index)
 	mux.HandleFunc("GET /api/state", s.wrap(s.state))
 	mux.HandleFunc("POST /api/play", s.wrap(s.play))
+	mux.HandleFunc("GET /api/search", s.wrap(s.search))
+	mux.HandleFunc("POST /api/search/play", s.wrap(s.searchPlay))
 	mux.HandleFunc("POST /api/identify", s.wrap(s.identify))
 	mux.HandleFunc("POST /api/target", s.wrap(s.targetHandler))
 	mux.HandleFunc("POST /api/seek", s.wrap(s.seek))

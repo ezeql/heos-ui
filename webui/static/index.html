@@ -77,14 +77,14 @@
   .icon:hover { color: var(--text); }
   .icon.on { color: var(--danger); }
 
-  input[type=text], input[type=email], input[type=password] {
+  input[type=text], input[type=search], input[type=email], input[type=password] {
     flex: 1; min-width: 0; font: inherit; color: var(--text);
     background: var(--surface); border: 1px solid transparent; border-radius: var(--radius);
     padding: 9px 12px;
     transition: border-color .15s var(--ease), background-color .15s var(--ease);
   }
   input::placeholder { color: var(--muted); opacity: 1; }
-  input[type=text]:focus, input[type=email]:focus, input[type=password]:focus {
+  input[type=text]:focus, input[type=search]:focus, input[type=email]:focus, input[type=password]:focus {
     outline: none; border-color: var(--accent); background: var(--bg);
   }
   input[type=range] { flex: 1; min-width: 0; margin: 0; height: 28px; accent-color: var(--accent); cursor: pointer; }
@@ -183,6 +183,18 @@
   .acts { display: flex; }
   .total { margin: 12px 0 16px; }
 
+  /* -- search ------------------------------------------------------------ */
+  .hits { margin-top: 12px; }
+  .hits:empty { display: none; }
+  /* While a newer search runs, the old results stay but step back. */
+  .hits.busy { opacity: .5; transition: opacity .15s var(--ease); }
+  /* Muted, not amber: loading is not something live. */
+  .spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line);
+          border-top-color: var(--muted); animation: spin .7s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .hit { grid-template-columns: 36px 1fr auto; }
+  .thumb { width: 36px; height: 36px; border-radius: 6px; object-fit: cover; background: var(--surface); }
+
   /* -- account: rarely needed, so folded away ---------------------------- */
   summary { display: flex; align-items: center; justify-content: space-between; gap: 12px;
             cursor: pointer; list-style: none; border-radius: 6px; }
@@ -262,6 +274,15 @@
       <input type="range" id="masterVol" min="0" max="100" value="0" aria-label="Volume">
       <span class="num" id="masterNum">—</span>
     </div>
+  </section>
+
+  <section aria-labelledby="h-find">
+    <div class="head"><h2 id="h-find">Search</h2><span class="spin" id="findSpin" hidden aria-hidden="true"></span></div>
+    <form class="link" id="findForm" role="search">
+      <input type="search" id="q" placeholder="Tracks on TIDAL" aria-label="Search tracks" autocomplete="off" spellcheck="false">
+    </form>
+    <div class="msg" id="findMsg" role="status" aria-live="polite"></div>
+    <div class="items hits" id="hits"></div>
   </section>
 
   <section aria-labelledby="h-link">
@@ -639,6 +660,100 @@ $("ungroup").addEventListener("click", async () => {
   refresh();
 });
 
+
+// -------------------------------------------------------------------- search
+function findFlash(text, isError) { return showMessage($("findMsg"), text, isError); }
+
+function hitRow(t) {
+  const row = document.createElement("div");
+  row.className = "item hit";
+  const img = document.createElement("img");
+  img.className = "thumb"; img.alt = ""; img.loading = "lazy";
+  if (t.image) img.src = t.image;
+  const name = document.createElement("div");
+  name.className = "name";
+  name.textContent = t.title;
+  const sub = [t.artist, t.album].filter(Boolean).join(" · ");
+  if (sub) {
+    const small = document.createElement("small");
+    small.textContent = sub;
+    name.appendChild(small);
+  }
+  const play = iconButton("play", "Play " + t.title, async () => {
+    play.disabled = true;
+    try {
+      const res = await api("/api/search/play", {source: t.source, mid: t.mid});
+      findFlash(`${t.title}${t.artist ? " — " + t.artist : ""} → ${res.target}`, false);
+    } catch (e) {
+      findFlash(e.message, true);
+    } finally {
+      play.disabled = false;
+      refresh();
+    }
+  });
+  row.append(img, name, play);
+  return row;
+}
+
+// Searches as you type, from two letters; Enter searches anything. Only the
+// latest search may draw: answers can come back out of order.
+let findTimer = 0;
+let findSeq = 0;
+// Answers by query for as long as the page is open, so going back a letter
+// or to an earlier search shows at once. Answers with errors are not kept:
+// after signing in, the next try has to reach the speaker.
+// ponytail: never evicted; add a cap or an expiry if a page stays open for days.
+const findCache = new Map();
+
+function setFinding(on) {
+  $("findSpin").hidden = !on;
+  $("hits").classList.toggle("busy", on);
+  $("hits").setAttribute("aria-busy", on);
+}
+
+function showHits(res) {
+  $("findMsg").className = "msg";
+  $("hits").replaceChildren(...res.tracks.map(hitRow));
+  if (res.errors.length) findFlash(res.errors.join("; "), true);
+  else if (!res.tracks.length) findFlash("Nothing found.", false);
+}
+
+async function runSearch(q, now) {
+  const seq = ++findSeq;
+  if (!q || (q.length < 2 && !now)) {
+    setFinding(false);
+    $("hits").replaceChildren();
+    $("findMsg").className = "msg";
+    return;
+  }
+  if (findCache.has(q)) {
+    setFinding(false);
+    showHits(findCache.get(q));
+    return;
+  }
+  setFinding(true);
+  try {
+    const res = await api("/api/search?q=" + encodeURIComponent(q));
+    if (!res.errors.length) findCache.set(q, res);
+    if (seq === findSeq) showHits(res);
+  } catch (e) {
+    if (seq !== findSeq) return;
+    $("hits").replaceChildren();
+    findFlash(e.message, true);
+  } finally {
+    if (seq === findSeq) setFinding(false);
+  }
+}
+
+$("q").addEventListener("input", () => {
+  clearTimeout(findTimer);
+  findTimer = setTimeout(() => runSearch($("q").value.trim(), false), 300);
+});
+$("findForm").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  clearTimeout(findTimer);
+  runSearch($("q").value.trim(), true);
+});
 
 // ----------------------------------------------------------------- playlists
 let playlists = [];
