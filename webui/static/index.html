@@ -94,6 +94,11 @@
   .status { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--line); }
   .dot.live { background: var(--accent); }
+  /* Which device the UI talks through: only a choice with more than one. */
+  #via { font: inherit; color: var(--text); background: transparent; border: 0;
+         border-radius: 6px; padding: 2px 4px; margin-left: -4px; cursor: pointer; }
+  #via:hover { background: var(--surface); }
+  #via:disabled { cursor: progress; opacity: .6; }
 
   /* -- sections: separated by space and one hairline, not boxes ---------- */
   section, details { border-top: 1px solid var(--line); padding: 28px 0; }
@@ -113,6 +118,12 @@
            margin: 0 0 4px; overflow-wrap: anywhere; text-wrap: balance; }
   .artist { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
   .where { margin: 8px 0 0; }
+  /* How the track is encoded. The badge takes the text's ink, not amber:
+     it describes the track, it is not live state. */
+  .quality { margin: 8px 0 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .quality:empty { display: none; }
+  .badge { font-size: 11px; font-weight: 600; letter-spacing: .06em; line-height: 16px;
+           color: var(--text); border: 1px solid currentColor; border-radius: 4px; padding: 0 5px; }
 
   /* The bar is 4px to the eye and 24px to a finger: the padding is the hit
      area, and background-clip keeps it invisible. */
@@ -245,7 +256,8 @@
 
   <header class="top">
     <h1>heos-ui</h1>
-    <span class="status"><span class="dot" id="dot"></span><span id="conn">Connecting…</span></span>
+    <span class="status"><span class="dot" id="dot"></span><span id="conn">Connecting…</span>
+      <select id="via" aria-label="Speaker this UI connects through" title="Speaker this UI connects through" hidden></select></span>
   </header>
 
   <section class="now" aria-label="Now playing">
@@ -254,6 +266,7 @@
       <div>
         <p class="title" id="title">Nothing playing</p>
         <p class="artist" id="artist"></p>
+        <p class="meta quality" id="quality"></p>
         <p class="meta where" id="where"></p>
       </div>
     </div>
@@ -377,6 +390,18 @@ function renderNow(now, target) {
   $("title").textContent = title || "Nothing playing";
   $("artist").textContent = artist;
   $("where").textContent = target ? `on ${target.label}` : "";
+
+  const quality = $("quality");
+  quality.replaceChildren();
+  if (now.quality) {
+    if (now.quality.badge) {
+      const badge = document.createElement("span");
+      badge.className = "badge";
+      badge.textContent = now.quality.badge;
+      quality.appendChild(badge);
+    }
+    quality.append(now.quality.detail);
+  }
 
   // The firmware sends no artwork for a URL stream; use the one we resolved.
   const image = now.image || (now.is_url_stream ? now.known_image : null);
@@ -524,7 +549,7 @@ async function refresh() {
     const data = await api("/api/state");
     state = data;
     $("dot").className = "dot live";
-    $("conn").textContent = "Connected";
+    renderVia(data.players, data.via);
     // No speaker to show: nothing playing, and the speaker list says why.
     renderNow(data.now || {}, data.target);
     renderMaster(data.target);
@@ -538,8 +563,48 @@ async function refresh() {
   } catch (e) {
     $("dot").className = "dot";
     $("conn").textContent = "Disconnected";
+    $("via").hidden = true;
   }
 }
+
+// Any speaker of the system drives all of them, but each keeps its own HEOS
+// sign-in, so with more than one the page lets you pick which to talk
+// through. The options are rebuilt only when they change: rebuilding an open
+// select every poll would close it under the pointer.
+let viaShown = "";
+function renderVia(players, via) {
+  const select = $("via");
+  const choices = players.filter(p => p.ip);
+  const many = choices.length > 1;
+  $("conn").textContent = many ? "Connected via" : "Connected";
+  select.hidden = !many;
+  const shown = JSON.stringify([via, choices.map(p => [p.id, p.name, p.ip])]);
+  if (!many || shown === viaShown) return;
+  viaShown = shown;
+  select.replaceChildren(...choices.map(p => {
+    const option = document.createElement("option");
+    option.value = p.ip;
+    option.textContent = p.name;
+    option.selected = p.id === via;
+    return option;
+  }));
+}
+
+$("via").addEventListener("change", async () => {
+  const select = $("via");
+  select.disabled = true;
+  try {
+    await api("/api/connect", {host: select.value});
+    flash(`Now talking to the speakers through ${select.selectedOptions[0].textContent}.`, false);
+  } catch (e) {
+    flash(e.message, true);
+  }
+  select.disabled = false;
+  viaShown = "";
+  await refresh();
+  // The HEOS sign-in belongs to the device, so it may be different here.
+  loadAccount();
+});
 
 // The master control acts on the group when there is one, so no player is named.
 $("masterVol").addEventListener("input", () => {

@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -49,7 +50,7 @@ func (s *Server) state(r *http.Request) (any, error) {
 			"members": g.Members, "volume": g.Volume,
 		})
 	}
-	payload := map[string]any{"players": playerList, "groups": groupList}
+	payload := map[string]any{"players": playerList, "groups": groupList, "via": s.via(players)}
 
 	// Several speakers and no group: no sensible default to act on. That is
 	// no reason to refuse the whole page — the speaker list is exactly what
@@ -86,14 +87,15 @@ func (s *Server) state(r *http.Request) (any, error) {
 		payload["now"] = nil
 		return payload, nil
 	}
-	payload["now"] = s.nowPayload(shown, players)
+	payload["now"] = s.nowPayload(ctx, shown, players, rendererFor(shown, players, groups))
 	return payload, nil
 }
 
 // nowPayload describes what the shown player is playing, with the clock
-// filling in for streams the firmware cannot time.
-func (s *Server) nowPayload(shown playerView, players []playerView) map[string]any {
-	livePlayers := s.heos.Players()
+// filling in for streams the firmware cannot time. renderer is the player
+// whose UPnP renderer plays it: the group's leader when shown is grouped.
+func (s *Server) nowPayload(ctx context.Context, shown playerView, players []playerView, renderer playerView) map[string]any {
+	livePlayers := s.client().Players()
 	live := livePlayers[shown.ID]
 	var media goheos.NowPlayingMedia
 	if live != nil {
@@ -150,9 +152,8 @@ func (s *Server) nowPayload(shown playerView, players []playerView) map[string]a
 		"known_title":   nullable(title),
 		"known_artist":  nullable(artist),
 		"known_image":   nullable(image),
-		// There is no DIDL quality parse yet; the page treats null as
-		// "no line", same as a speaker that does not answer.
-		"quality": nil,
+		// Null when the renderer says nothing; the page shows no line.
+		"quality": s.quality(ctx, renderer, media),
 	}
 }
 
@@ -234,7 +235,7 @@ func (s *Server) play(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := s.heos.PlayURL(ctx, resolved.playerID, stream); err != nil {
+	if err := s.client().PlayURL(ctx, resolved.playerID, stream); err != nil {
 		return nil, badRequest("the speaker would not play it: %s", err.Error())
 	}
 
@@ -304,15 +305,15 @@ func (s *Server) transport(r *http.Request) (any, error) {
 
 	switch action := stringField(data, "action"); action {
 	case "play":
-		err = s.heos.SetPlayState(ctx, resolved.playerID, goheos.PlayStatePlay)
+		err = s.client().SetPlayState(ctx, resolved.playerID, goheos.PlayStatePlay)
 	case "pause":
-		err = s.heos.SetPlayState(ctx, resolved.playerID, goheos.PlayStatePause)
+		err = s.client().SetPlayState(ctx, resolved.playerID, goheos.PlayStatePause)
 	case "stop":
-		err = s.heos.SetPlayState(ctx, resolved.playerID, goheos.PlayStateStop)
+		err = s.client().SetPlayState(ctx, resolved.playerID, goheos.PlayStateStop)
 	case "next":
-		err = s.heos.PlayNext(ctx, resolved.playerID)
+		err = s.client().PlayNext(ctx, resolved.playerID)
 	case "prev":
-		err = s.heos.PlayPrevious(ctx, resolved.playerID)
+		err = s.client().PlayPrevious(ctx, resolved.playerID)
 	default:
 		return nil, badRequest("unknown action: %s", action)
 	}
@@ -338,9 +339,9 @@ func (s *Server) volume(r *http.Request) (any, error) {
 
 	// On a group this keeps the relative balance between speakers.
 	if resolved.isGroup && stringField(data, "player") == "" {
-		err = s.heos.SetGroupVolume(ctx, resolved.groupID, clamped)
+		err = s.client().SetGroupVolume(ctx, resolved.groupID, clamped)
 	} else {
-		err = s.heos.SetVolume(ctx, resolved.playerID, clamped)
+		err = s.client().SetVolume(ctx, resolved.playerID, clamped)
 	}
 	if err != nil {
 		return nil, err
@@ -365,16 +366,16 @@ func (s *Server) mute(r *http.Request) (any, error) {
 	switch state {
 	case "toggle":
 		if wholeGroup {
-			err = s.heos.GroupToggleMute(ctx, resolved.groupID)
+			err = s.client().GroupToggleMute(ctx, resolved.groupID)
 		} else {
-			err = s.heos.ToggleMute(ctx, resolved.playerID)
+			err = s.client().ToggleMute(ctx, resolved.playerID)
 		}
 	case "on", "off":
 		wanted := state == "on"
 		if wholeGroup {
-			err = s.heos.SetGroupMute(ctx, resolved.groupID, wanted)
+			err = s.client().SetGroupMute(ctx, resolved.groupID, wanted)
 		} else {
-			err = s.heos.SetMute(ctx, resolved.playerID, wanted)
+			err = s.client().SetMute(ctx, resolved.playerID, wanted)
 		}
 	default:
 		return nil, badRequest("unknown mute state: %s", state)
@@ -390,12 +391,12 @@ func (s *Server) group(r *http.Request) (any, error) {
 	data := readJSON(r)
 	switch action := stringField(data, "action"); action {
 	case "ungroup":
-		groups, err := s.heos.GetGroups(ctx)
+		groups, err := s.client().GetGroups(ctx)
 		if err != nil {
 			return nil, err
 		}
 		for _, g := range groups {
-			if err := s.heos.RemoveGroup(ctx, g.ID()); err != nil {
+			if err := s.client().RemoveGroup(ctx, g.ID()); err != nil {
 				return nil, err
 			}
 		}
@@ -410,7 +411,7 @@ func (s *Server) group(r *http.Request) (any, error) {
 		if len(ids) < 2 {
 			return nil, badRequest("a group needs at least two speakers")
 		}
-		if err := s.heos.CreateGroup(ctx, ids[0], ids[1:]); err != nil {
+		if err := s.client().CreateGroup(ctx, ids[0], ids[1:]); err != nil {
 			return nil, err
 		}
 	default:
@@ -427,13 +428,13 @@ func (s *Server) group(r *http.Request) (any, error) {
 func (s *Server) accountState(r *http.Request) map[string]any {
 	ctx := r.Context()
 	username := ""
-	if name, signedIn, err := s.heos.CheckAccount(ctx); err == nil && signedIn {
+	if name, signedIn, err := s.client().CheckAccount(ctx); err == nil && signedIn {
 		username = name
 	}
 
 	sources := []map[string]any{}
-	if err := s.heos.RefreshMusicSources(ctx); err == nil {
-		for id, source := range s.heos.MusicSources() {
+	if err := s.client().RefreshMusicSources(ctx); err == nil {
+		for id, source := range s.client().MusicSources() {
 			if !cliSearchable[id] {
 				continue
 			}
@@ -470,7 +471,7 @@ func (s *Server) accountSignin(r *http.Request) (any, error) {
 	if username == "" || password == "" {
 		return nil, badRequest("email and password are both required")
 	}
-	if err := s.heos.SignIn(r.Context(), username, password); err != nil {
+	if err := s.client().SignIn(r.Context(), username, password); err != nil {
 		if errors.Is(err, goheos.ErrAuthenticationFailure) {
 			return nil, &apiError{
 				status: http.StatusUnauthorized,
@@ -483,7 +484,7 @@ func (s *Server) accountSignin(r *http.Request) (any, error) {
 }
 
 func (s *Server) accountSignout(r *http.Request) (any, error) {
-	if err := s.heos.SignOut(r.Context()); err != nil {
+	if err := s.client().SignOut(r.Context()); err != nil {
 		return nil, badRequest("%s", err.Error())
 	}
 	return s.accountState(r), nil
@@ -614,7 +615,7 @@ func (s *Server) playlistPlay(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := s.heos.PlayURL(ctx, resolved.playerID, stream); err != nil {
+	if err := s.client().PlayURL(ctx, resolved.playerID, stream); err != nil {
 		return nil, badRequest("the speaker would not play it: %s", err.Error())
 	}
 	s.mu.Lock()
