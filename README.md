@@ -60,6 +60,11 @@ the JSON API it polls, talking to the speakers through goheos:
   `/stream/` on the same port: known length, byte ranges, so seeking works.
   This needs ffmpeg on `PATH`, this machine on for as long as the track
   plays, and the macOS firewall letting the speaker connect in.
+- **Search**: tracks on TIDAL, through the HEOS account, as you type (two
+  letters on; Enter searches anything). The speaker searches and plays the
+  hit itself, queued to play now. Results are kept for a week in
+  `~/.config/heoscli/searches.json` and served from memory, so repeating a
+  search does not reach the speaker.
 - **Speakers**: pick the target, set the volume, mute, and group or ungroup.
 - **Position and seek**: the position comes from HEOS when it reports one,
   from the speaker's UPnP renderer otherwise (it answers even for URL
