@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ezeql/goheos"
@@ -29,7 +30,9 @@ var cliSearchable = map[int]bool{
 
 // Server holds the long-lived HEOS session behind the HTTP API.
 type Server struct {
-	heos     *goheos.Client
+	// heos is swapped whole when the page picks another device to connect
+	// through (connect.go); everything else reads it through client().
+	heos     atomic.Pointer[goheos.Client]
 	library  *Library
 	searches *searchCache
 	logger   *slog.Logger
@@ -52,6 +55,11 @@ type Server struct {
 	port  string
 	// key lets other devices in; empty, only this machine is (guard.go).
 	key string
+	// The shown track's quality, asked of its renderer once per track
+	// (quality.go).
+	qualityKey   string
+	qualityValue map[string]string
+	qualityAt    time.Time
 }
 
 // New builds the server around an already connected goheos client.
@@ -63,7 +71,9 @@ func New(heos *goheos.Client, library *Library, logger *slog.Logger) *Server {
 		library = NewLibrary("")
 	}
 	searches := &searchCache{path: config.Path("searches.json")}
-	return &Server{heos: heos, library: library, searches: searches, logger: logger}
+	s := &Server{library: library, searches: searches, logger: logger}
+	s.heos.Store(heos)
+	return s
 }
 
 // Handler returns the routes: the page and the JSON API it polls.
@@ -76,6 +86,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/search/play", s.wrap(s.searchPlay))
 	mux.HandleFunc("POST /api/identify", s.wrap(s.identify))
 	mux.HandleFunc("POST /api/target", s.wrap(s.targetHandler))
+	mux.HandleFunc("POST /api/connect", s.wrap(s.connectHandler))
 	mux.HandleFunc("POST /api/seek", s.wrap(s.seek))
 	mux.HandleFunc("POST /api/transport", s.wrap(s.transport))
 	mux.HandleFunc("POST /api/volume", s.wrap(s.volume))
@@ -188,11 +199,11 @@ func numberField(data map[string]any, key string) (float64, bool) {
 
 // snapshot pulls players and groups once for a request.
 func (s *Server) snapshot(ctx context.Context) ([]playerView, []groupView, error) {
-	players, err := s.heos.GetPlayers(ctx)
+	players, err := s.client().GetPlayers(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	groups, err := s.heos.GetGroups(ctx)
+	groups, err := s.client().GetGroups(ctx)
 	if err != nil {
 		return nil, nil, err
 	}

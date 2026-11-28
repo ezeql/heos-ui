@@ -54,7 +54,7 @@ func (s *Server) search(r *http.Request) (any, error) {
 			continue
 		}
 		// One service failing must not hide what the others found.
-		result, err := s.heos.Search(ctx, source.id, query, trackCriteria, goheos.WithRange(0, 19))
+		result, err := s.client().Search(ctx, source.id, query, trackCriteria, goheos.WithRange(0, 19))
 		if err != nil {
 			failures = append(failures, source.name+": "+searchFailure(err))
 			continue
@@ -195,7 +195,12 @@ func (s *Server) searchPlay(r *http.Request) (any, error) {
 		return nil, err
 	}
 	// An empty container is what the speaker takes for a single track.
-	if err := s.heos.AddToQueue(ctx, resolved.playerID, int(source), "", mid, goheos.AddCriteriaPlayNow); err != nil {
+	if err := s.client().AddToQueue(ctx, resolved.playerID, int(source), "", mid, goheos.AddCriteriaPlayNow); err != nil {
+		// Results can come from the cache, so a search that showed them
+		// says nothing about this speaker being signed in now.
+		if errors.Is(err, goheos.ErrAuthenticationFailure) {
+			return nil, badRequest("the speaker this UI talks to is signed out of HEOS or TIDAL: sign in under HEOS account below")
+		}
 		return nil, badRequest("the speaker would not play it: %s", err.Error())
 	}
 

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"testing"
 	"time"
 )
@@ -204,5 +205,20 @@ func TestUPnPWithNobodyListening(t *testing.T) {
 	// A port nothing listens on: the answer is "does not know", quickly.
 	if _, ok := UPnP(context.Background(), "127.0.0.1", 500*time.Millisecond); ok {
 		t.Error("expected no answer")
+	}
+}
+
+// A Denon Home 150 leading a group and playing TIDAL, as it answered; the
+// stream's session token is redacted.
+func TestParseTrackFromARealRenderer(t *testing.T) {
+	t.Parallel()
+	answer, err := os.ReadFile("testdata/positioninfo_tidal.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := parseTrack(string(answer))
+	want := Track{Title: "Chi Mat Ba Ram", Format: "FLAC", Bits: 16, Rate: 44100}
+	if got != want {
+		t.Errorf("track = %+v, want %+v", got, want)
 	}
 }

@@ -1,11 +1,13 @@
 package position
 
 // The speaker's UPnP renderer reports a position even for URL streams, where
-// HEOS reports nothing at all. One SOAP call, no dependencies.
+// HEOS reports nothing at all, and the format of what it plays, which HEOS
+// does not report anywhere. One SOAP call, no dependencies.
 
 import (
 	"context"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/http"
@@ -39,7 +41,54 @@ const seekBody = `<u:Seek xmlns:u="urn:schemas-upnp-org:service:AVTransport:1">`
 var (
 	controlURLPattern = regexp.MustCompile(`(?si)AVTransport:1</serviceType>.*?<controlURL>([^<]+)`)
 	relTimePattern    = regexp.MustCompile(`(?i)<RelTime>([^<]*)</RelTime>`)
+
+	// The track's DIDL-Lite, once unescaped from TrackMetaData. Denon's own
+	// app metadata rides along in desc elements of its "aios" namespace.
+	titlePattern  = regexp.MustCompile(`<dc:title>([^<]*)</dc:title>`)
+	bitsPattern   = regexp.MustCompile(`bitsPerSample="(\d+)"`)
+	ratePattern   = regexp.MustCompile(`sampleFrequency="(\d+)"`)
+	formatPattern = regexp.MustCompile(`id="audioFormat"[^>]*>([^<]*)<`)
 )
+
+// Track is what the renderer says about the track it is playing.
+type Track struct {
+	Title string
+	// Format is the codec as the speaker names it ("FLAC"), empty when it
+	// does not say; Bits and Rate (Hz) are zero when unknown.
+	Format string
+	Bits   int
+	Rate   int
+}
+
+// NowPlaying reads the renderer's metadata for the current track. In a
+// group, only the leader's renderer knows: the others play "zone://zone".
+func NowPlaying(ctx context.Context, host string, timeout time.Duration) (Track, bool) {
+	body, ok := soapCall(ctx, rendererURL(host), "GetPositionInfo", positionInfoBody, timeout)
+	if !ok {
+		return Track{}, false
+	}
+	return parseTrack(body), true
+}
+
+// parseTrack reads the track from a GetPositionInfo answer, which carries
+// the DIDL-Lite escaped once more inside TrackMetaData.
+func parseTrack(answer string) Track {
+	didl := html.UnescapeString(answer)
+	var track Track
+	if m := titlePattern.FindStringSubmatch(didl); m != nil {
+		track.Title = html.UnescapeString(m[1])
+	}
+	if m := formatPattern.FindStringSubmatch(didl); m != nil {
+		track.Format = strings.TrimSpace(m[1])
+	}
+	if m := bitsPattern.FindStringSubmatch(didl); m != nil {
+		track.Bits, _ = strconv.Atoi(m[1])
+	}
+	if m := ratePattern.FindStringSubmatch(didl); m != nil {
+		track.Rate, _ = strconv.Atoi(m[1])
+	}
+	return track
+}
 
 // UPnP asks the renderer how far into the current track it is. The second
 // result is false when the speaker did not answer or does not know — a

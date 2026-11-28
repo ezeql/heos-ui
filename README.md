@@ -65,7 +65,15 @@ the JSON API it polls, talking to the speakers through goheos:
   hit itself, queued to play now. Results are kept for a week in
   `~/.config/heoscli/searches.json` and served from memory, so repeating a
   search does not reach the speaker.
+- **Quality**: what the playing track really is, such as `MAX` and
+  `FLAC · 24-bit · 96 kHz`, badged the way TIDAL does it (MAX, HIGH, LOW).
+  HEOS does not report it; the speaker's UPnP renderer does, in the
+  track's metadata, so it is asked once per track. In a group, only the
+  leader knows.
 - **Speakers**: pick the target, set the volume, mute, and group or ungroup.
+- **Device**: any speaker drives the whole system, but each keeps its own
+  HEOS sign-in. With more than one, the header picks the one the UI talks
+  through, and the next start remembers it.
 - **Position and seek**: the position comes from HEOS when it reports one,
   from the speaker's UPnP renderer otherwise (it answers even for URL
   streams), and from a clock started at play as the last resort. Seeking goes

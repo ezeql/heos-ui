@@ -21,9 +21,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"time"
-
-	"github.com/ezeql/goheos"
 
 	"github.com/ezeql/heos-ui/discovery"
 	"github.com/ezeql/heos-ui/webui"
@@ -43,7 +40,7 @@ func main() {
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	heos, err := goheos.Connect(ctx, host, goheos.WithAutoReconnect(time.Second, 0))
+	heos, err := webui.Dial(ctx, host)
 	if err != nil {
 		log.Fatal(err)
 	}
